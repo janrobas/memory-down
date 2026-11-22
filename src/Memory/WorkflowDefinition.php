@@ -69,6 +69,7 @@ final class WorkflowDefinition
         'run_if',
         'mail_context',
         'mailbox',
+        'mail_account',
         'mail_mark_read',
         'llm_provider',
         'llm_model',
@@ -154,6 +155,10 @@ allowed_tools:
 
 # Neobvezno: ime ali pot predala. Prazno = privzeti predal izvajalca (INBOX).
 # mailbox: INBOX
+
+# Neobvezno: ime lastnega poštnega računa izvajalca (Agent:Mail:Accounts, npr.
+# school). Prazno = privzeti račun izvajalca, sicer MCP strežnik.
+# mail_account: school
 
 # Neobvezno: ali naj izvajalec obdelano pošto označi kot prebrano. Brez te
 # vrstice velja false; vrednost mora biti true ali false, brez narekovajev.
@@ -352,6 +357,14 @@ MD;
         $mailbox = $config['mailbox'] ?? null;
         if (null !== $mailbox && !is_string($mailbox)) {
             $problems[] = self::problem('invalid_mailbox', ['value' => self::describe($mailbox)]);
+        }
+
+        // The native account is a name the runner knows (Agent:Mail:Accounts). It
+        // selects a backend, not a permission: an unknown name is reported by the
+        // runner, and MemoryDown only checks the type.
+        $mailAccount = $config['mail_account'] ?? null;
+        if (null !== $mailAccount && !is_string($mailAccount)) {
+            $problems[] = '"mail_account" must be an account name from the runner\'s Agent:Mail:Accounts; found ' . self::describe($mailAccount) . '.';
         }
 
         // A real boolean, not a string: a runner's YAML parser binds unquoted

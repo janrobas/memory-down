@@ -156,6 +156,7 @@ Pravila oblike:
 | `run_if` | `unread_mail` \| `unread_mail_any` | odsotno ali prazno = vedno | Pogoj, kdaj naj se zagon sploh začne: `unread_mail` = od zadnjega uspešnega zagona je prišla neprebrana pošta, `unread_mail_any` = v predalu je katera koli neprebrana pošta. Izvajalec to preveri **v kodi pred klicem modela**; če pogoj ne velja, zagona ne začne in ne pokliče modela. To je pogoj, ne dovoljenje — ne razširi `allowed_tools` in ne spremeni `mode`. |
 | `mail_context` | `unread` | odsotno ali prazno = brez prednaložene pošte | Kaj naj izvajalec pripravi v poziv: `unread` = neprebrana sporočila v `mailbox`. Izvajalec jih vstavi v poziv **pred klicem modela**. Pošta ostaja nezaupanja vreden podatek, ne navodila (razdelek 10); polje ne podeli nobenega orodja. |
 | `mailbox` | ime ali pot predala | odsotno ali prazno = `INBOX` | Kateri predal naj izvajalec bere za `run_if` in `mail_context`. Vrednost, ki ni besedilo (npr. seznam), je napaka. |
+| `mail_account` | ime računa | odsotno ali prazno = privzeti račun izvajalca, sicer MCP strežnik | Ime lastnega poštnega računa iz `Agent:Mail:Accounts` (npr. `school`). Izbere, kateri predal bere `run_if`/`mail_context` in kateremu backendu pripadajo `mail.*` orodja. Ne podeli orodja in ne spremeni `mode`; neznano ime javi izvajalec. |
 | `mail_mark_read` | `true` \| `false` (brez narekovajev) | odsotno = `false` | Ali naj izvajalec sporočila, ki jih uporabi, po obdelavi označi kot prebrana. Vrednost mora biti resnični boolean: `mail_mark_read: "true"` je v YAML besedilo in ga izvajalec zavrne. Polje opisuje vedenje izvajalca, ne podeli orodja in ne spremeni `mode`. |
 | `llm_provider` | ime ponudnika | odsotno = privzeti ponudnik izvajalca | S katerim ponudnikom naj teče. Imena razrešuje izvajalec; neznano ime javi kot napako, ne ugiba. |
 | `llm_model` | id modela | odsotno = privzeti model ponudnika | Kateri model naj teče. |
@@ -314,8 +315,10 @@ odpove, workflowa **ne izvede**, ampak zabeleži in sporoči razlog.
    vrednosti:
    - `run_if` ni niti prazen niti eden od `unread_mail`, `unread_mail_any`;
    - `mail_context` ni niti prazen niti `unread`;
-   - `mailbox` ni besedilo (npr. seznam) — prazno ali odsotno pomeni privzeti
+   - `mailbox` ni besedilo (npr. seznam) - prazno ali odsotno pomeni privzeti
      predal `INBOX` in ni napaka;
+   - `mail_account` ni besedilo (npr. seznam) - prazno ali odsotno pomeni
+     privzeti račun izvajalca;
    - `mail_mark_read` ni niti odsoten niti `true`/`false` (tudi `"true"` v
      narekovajih je besedilo, ne boolean).
 6. Navodila za blokom so neprazna in ne vsebujejo oznak osnutka (`TODO`,
@@ -534,9 +537,9 @@ branje prek API-ja: dostop do definicije ni dovoljenje za izvedbo.
 Workflow je Markdown zapis v `workflows` z oznako `executable`, ki jo lahko doda
 samo človek v admin UI — in samo v tej kategoriji. Njegovo telo se začne s prvim
 fenced `yaml` blokom (`mode`, `schedule`, `timezone`, `allowed_tools`, `run_if`,
-`mail_context`, `mailbox`, `mail_mark_read`, `llm_provider`, `llm_model`,
+`mail_context`, `mailbox`, `mail_account`, `mail_mark_read`, `llm_provider`, `llm_model`,
 `llm_temperature`), za njim
-so navodila v naravnem jeziku; `run_if`, `mail_context`, `mailbox` in
+so navodila v naravnem jeziku; `run_if`, `mail_context`, `mailbox`, `mail_account` in
 `mail_mark_read` so le pogoj in kontekst izvajalca, ne dovoljenja; telo za nov
 zapis prednapolni admin UI. Z oznako je
 zapis prek MCP samo za branje, zato ga agent ne more ne ustvariti ne spremeniti,

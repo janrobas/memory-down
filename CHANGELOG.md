@@ -83,8 +83,8 @@ version lives in `config.php` (`app_version`).
   `owner` at all. `/ui/settings` shows both connector URLs (`AGENTS.md`,
   "Amendment: the admin MCP connector").
 - Workflow definitions understand the optional runner fields `run_if`
-  (`unread_mail` | `unread_mail_any`), `mail_context` (`unread`), `mailbox` and
-  `mail_mark_read` (a boolean, default `false`),
+  (`unread_mail` | `unread_mail_any`), `mail_context` (`unread`), `mailbox`,
+  `mail_account` and `mail_mark_read` (a boolean, default `false`),
   so an executable definition that uses them is no longer reported as carrying
   unknown fields. They are conditions/context only: the parse stays advisory,
   they can skip a run, preload unread mail or mark it read, and none of them
