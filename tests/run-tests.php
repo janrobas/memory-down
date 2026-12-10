@@ -106,7 +106,6 @@ if (!$keepServer) {
     putenv('ADMIN_PASSWORD_HASH=' . password_hash('test-password', PASSWORD_DEFAULT));
     putenv('PUBLIC_API_ENABLED=true');
     putenv('WORKFLOWS_API_ENABLED=true');
-    putenv('MCP_READ_TOKEN_ENABLED=true');
     // The UI ships in Slovenian by default (APP_DEFAULT_LOCALE). These assertions
     // read English, so English is the instance default here and the language
     // section below proves the other two are reachable — by cookie, by
@@ -3296,7 +3295,6 @@ $r = request('GET', '/ui/users');
 check('read token: the users page shows it next to the other kinds', str_contains($r['body'], 'value="mcp_read"') && str_contains($r['body'], $readToken), '');
 $r = request('GET', '/ui/settings');
 check('read token: settings offer it for your own account', str_contains($r['body'], 'value="mcp_read"') && str_contains($r['body'], 'Read-only MCP'), '');
-check('read token: no "switched off" note while it is on', !str_contains($r['body'], 'MCP_READ_TOKEN_ENABLED'), '');
 
 // --- initialize -> tools/list -> reads, over /mcp.
 $readAuth = $readHeaders($readToken);
@@ -3458,52 +3456,12 @@ check('read token: a disabled account\'s token stops at once', 401 === $r['statu
 $r = request('POST', '/ui/users/enabled', $form([]), http_build_query(['csrf' => $apiCsrf, 'id' => 'predmeti', 'enabled' => '1']));
 check('read token: the account is enabled again', 302 === $r['status'], (string) $r['status']);
 
-// --- The instance switch: off, the token is just another unknown token. Its own
-// server, because the configuration comes from the environment it started with;
-// it shares the data directory, so the same token and the same admin session work.
-$readOffToken = $storedReadToken();
-$readOffProbe = @stream_socket_server('tcp://127.0.0.1:0', $readOffErrno, $readOffErrstr);
-if (false !== $readOffProbe) {
-    $readOffName = (string) stream_socket_get_name($readOffProbe, false);
-    $readOffPort = (int) substr($readOffName, strrpos($readOffName, ':') + 1);
-    fclose($readOffProbe);
-    $readOffBase = 'http://127.0.0.1:' . $readOffPort;
-
-    putenv('MCP_READ_TOKEN_ENABLED=false');
-    $readOffProc = proc_open(
-        [$phpBin, '-S', '127.0.0.1:' . $readOffPort, '-t', dirname(__DIR__) . '/public_html', dirname(__DIR__) . '/public_html/index.php'],
-        [1 => ['file', $tmp . '/readoff.out.log', 'w'], 2 => ['file', $tmp . '/readoff.err.log', 'w']],
-        $readOffPipes,
-        dirname(__DIR__)
-    );
-    putenv('MCP_READ_TOKEN_ENABLED=true');
-
-    if (is_resource($readOffProc)) {
-        waitForServer($readOffBase);
-        $r = request('POST', '/mcp', $readHeaders($readOffToken), $body, $readOffBase);
-        check(
-            'read token: switched off, /mcp answers it with the challenge (not 404)',
-            401 === $r['status'] && str_contains($r['headers']['www-authenticate'] ?? '', 'error="invalid_token"'),
-            $r['status'] . ' ' . ($r['headers']['www-authenticate'] ?? '')
-        );
-        $r = request('POST', '/', $readHeaders($readOffToken), $body, $readOffBase);
-        check('read token: switched off, so does the base URL', 401 === $r['status'], (string) $r['status']);
-        $r = request('GET', '/ui/settings', [], null, $readOffBase);
-        check('read token: switched off, settings say so', 200 === $r['status'] && str_contains($r['body'], '<code>MCP_READ_TOKEN_ENABLED</code>'), (string) $r['status']);
-        proc_terminate($readOffProc);
-        proc_close($readOffProc);
-    } else {
-        check('read token: a server with the switch off could be started', false, 'proc_open failed');
-    }
-} else {
-    check('read token: a server with the switch off could be started', false, $readOffErrstr);
-}
-$r = request('POST', '/mcp', $readHeaders($readOffToken), $body);
-check('read token: switched on again, the same token connects', 200 === $r['status'], $r['body']);
+$r = request('POST', '/mcp', $readHeaders($lastReadToken), $body);
+check('read token: re-enabling the account brings the same token back', 200 === $r['status'], $r['body']);
 
 $r = request('POST', '/ui/users/delete', $form([]), http_build_query(['csrf' => $apiCsrf, 'id' => 'predmeti']));
 check('read token: the account is deleted', 302 === $r['status'] && str_contains($r['headers']['location'] ?? '', 'notice=user_deleted'), (string) $r['status']);
-$r = request('POST', '/mcp', $readHeaders($readOffToken), $body);
+$r = request('POST', '/mcp', $readHeaders($lastReadToken), $body);
 check('read token: a deleted account\'s token stops at once', 401 === $r['status'], (string) $r['status']);
 
 // --- OAuth is untouched: the full tool set on /mcp and on the base URL.
@@ -3524,7 +3482,7 @@ $readLog = (string) @file_get_contents($tmp . '/logs/app.log') . (string) @file_
 check('read token: its use is logged with the account', str_contains($readLog, 'mcp.auth.read_token') && str_contains($readLog, 'predmeti'), '');
 check(
     'read token: no token value is ever logged',
-    !str_contains($readLog, $readToken) && !str_contains($readLog, $rotatedReadToken) && !str_contains($readLog, $readOffToken),
+    !str_contains($readLog, $readToken) && !str_contains($readLog, $rotatedReadToken) && !str_contains($readLog, $lastReadToken),
     ''
 );
 

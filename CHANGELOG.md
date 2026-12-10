@@ -11,6 +11,15 @@ version lives in `config.php` (`app_version`).
 2. Tag that commit: `git tag -a v<version> -m "MemoryDown <version>"`.
 3. Push with tags: `git push --follow-tags`.
 
+## [Unreleased]
+
+### Removed
+- **`MCP_READ_TOKEN_ENABLED`.** The read-only MCP token no longer needs an
+  instance switch: generating the token for an account is the opt-in, and an
+  account without one has no read-only access. A token generated under 1.1.0
+  with the switch off starts working; remove the variable from `.env`, it is
+  ignored.
+
 ## [1.1.0] - 2026-12-10
 
 ### Added

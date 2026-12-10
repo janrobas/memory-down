@@ -62,8 +62,6 @@ final class Config
 
     public readonly bool $workflowsApiEnabled;
 
-    public readonly bool $mcpReadTokenEnabled;
-
     public readonly bool $rateLimitEnabled;
     public readonly int $rateLimitTokenMax;
     public readonly int $rateLimitConsentMax;
@@ -105,8 +103,6 @@ final class Config
         $this->publicApiEnabled = (bool) ($c['public_api_enabled'] ?? false);
 
         $this->workflowsApiEnabled = (bool) ($c['workflows_api_enabled'] ?? false);
-
-        $this->mcpReadTokenEnabled = (bool) ($c['mcp_read_token_enabled'] ?? false);
 
         $this->rateLimitEnabled = (bool) ($c['rate_limit_enabled'] ?? true);
         $this->rateLimitTokenMax = (int) ($c['rate_limit_token_max'] ?? 30);

@@ -957,9 +957,11 @@ OAuth access token that `/mcp` accepts.
   token), shown in the admin UI, generated, rotated and cleared in Settings for
   oneself and in `/ui/users` by an admin for another account. Generate is on,
   rotate is a new value, clear is off; there is no separate pause flag.
-- **An instance switch gates it.** `MCP_READ_TOKEN_ENABLED`, default `false`.
-  While it is off, a read token is just an unknown token: `/mcp` answers it with
-  the ordinary `401` challenge, never a `404`, because `/mcp` stays up for OAuth.
+- **No instance switch.** Unlike the two publishing APIs it is not gated by an
+  environment variable: an account has read-only MCP access exactly while it has
+  a generated `mcp_read` token, and none before. (1.1.0 had
+  `MCP_READ_TOKEN_ENABLED`; it was removed because generating the token is
+  already the opt-in, and a second switch only made a working token answer 401.)
 - **One endpoint and one account.** It is accepted on `/mcp` and the base URL (one
   endpoint, one audience) and the token's account decides whose memory is served.
   `/mcp/all` refuses it with the `401` challenge, like any unusable token. The

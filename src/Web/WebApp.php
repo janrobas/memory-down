@@ -637,7 +637,7 @@ final class WebApp
             'apiEnabled' => [
                 UserStore::TOKEN_WRITINGS => $this->config->publicApiEnabled,
                 UserStore::TOKEN_WORKFLOWS => $this->config->workflowsApiEnabled,
-                UserStore::TOKEN_MCP_READ => $this->config->mcpReadTokenEnabled,
+                UserStore::TOKEN_MCP_READ => true,
             ],
             'notices' => $this->flash($request, 'notice', self::ACCOUNT_NOTICES),
             'errors' => $this->flash($request, 'error', self::ACCOUNT_ERRORS),
@@ -1451,7 +1451,7 @@ final class WebApp
             ],
             UserStore::TOKEN_MCP_READ => [
                 'token' => $user->token(UserStore::TOKEN_MCP_READ),
-                'enabled' => $this->config->mcpReadTokenEnabled,
+                'enabled' => true,
             ],
         ];
     }

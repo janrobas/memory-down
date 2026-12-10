@@ -39,7 +39,6 @@ $labels = [
         'name' => $te('settings.mcp_read_name'),
         'name_raw' => $t('settings.mcp_read_name'),
         'what' => $te('settings.mcp_read_what'),
-        'setting' => 'MCP_READ_TOKEN_ENABLED',
     ],
 ];
 ?>

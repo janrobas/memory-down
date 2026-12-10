@@ -197,7 +197,6 @@ in the hosting panel or php.ini win over `.env`.
 | `INDEX_ENABLED` | `true` | Build the SQLite FTS5 search index (one per account) |
 | `PUBLIC_API_ENABLED` | `false` | Serve published writings read-only at `/public/writings` |
 | `WORKFLOWS_API_ENABLED` | `false` | Serve the `workflows` category read-only at `/api/workflows` |
-| `MCP_READ_TOKEN_ENABLED` | `false` | Accept each account's static read-only MCP token on `/mcp` and the base URL, for server-to-server MCP clients (read tools only) |
 | `RATE_LIMIT_ENABLED` | `true` | Per-IP rate limiting on the OAuth token + consent endpoints and the admin sign-in + setup forms |
 | `RATE_LIMIT_TOKEN_MAX` | `30` | Max token requests per IP per window |
 | `RATE_LIMIT_CONSENT_MAX` | `10` | Max consent submissions per IP per window |
@@ -728,13 +727,12 @@ An application that calls MemoryDown from its own server (for example an AI
 assistant inside another web app) cannot walk through the OAuth consent page. It
 can use a static **read-only MCP token** instead:
 
-1. Set `MCP_READ_TOKEN_ENABLED=true`.
-2. Create an account that holds only what the client may read (e.g. `predmeti`
+1. Create an account that holds only what the client may read (e.g. `predmeti`
    for course material), so the token can never reach anybody's personal memory.
-3. Generate the token for that account: *Settings* when signed in as it, or
+2. Generate the token for that account: *Settings* when signed in as it, or
    *Users → Password, tokens & delete* when an admin hands one out for another
-   account.
-4. Point the client's MCP connection at `https://memory.example.com/mcp` (the base
+   account. An account without a generated token has no read-only access.
+3. Point the client's MCP connection at `https://memory.example.com/mcp` (the base
    URL works too) and send `Authorization: Bearer <token>` on every request.
 
 ```bash
@@ -817,7 +815,7 @@ and whether MCP session storage is writable.
   `workflows`, `mcp_read`) carry no epoch: rotating or clearing one revokes it,
   disabling or deleting the account stops it, and a password change does not.
 - The **read-only MCP token** is the one static credential `/mcp` accepts besides
-  OAuth. It is off unless `MCP_READ_TOKEN_ENABLED=true`, refused on `/mcp/all`,
+  OAuth. It exists only once an account generates it, is refused on `/mcp/all`,
   and its connection has no write tools registered, so whatever its client's
   model is told, it cannot change memory.
 - **Refresh tokens are rotated** on every use, and presenting one that was

@@ -46,9 +46,9 @@ use Psr\Log\LoggerInterface;
  * A bearer token that is not an OAuth access token may still be an account's
  * static read-only MCP token (UserStore::TOKEN_MCP_READ), for a server-to-server
  * client that cannot walk through OAuth. It is accepted only on the base URL
- * and `/mcp`, only while MCP_READ_TOKEN_ENABLED is on, and only for an enabled
- * account; otherwise it gets the same challenge as any unknown token. Such a
- * connection is read-only: the caller builds a server without the write tools.
+ * and `/mcp`, and only for an enabled account; otherwise it gets the same
+ * challenge as any unknown token. Such a connection is read-only: the caller
+ * builds a server without the write tools.
  * Like the publishing API tokens it carries no epoch, so a password change does
  * not revoke it; rotating or clearing it, or disabling or deleting the account,
  * does.
@@ -164,13 +164,12 @@ final class McpGate
 
     /**
      * The bearer token is not an OAuth access token: it may be an account's
-     * read-only MCP token. The admin endpoint never takes one, and while the
-     * instance switch is off it is just another unknown token, so both cases
-     * get the ordinary challenge and /mcp stays the OAuth endpoint it was.
+     * read-only MCP token. The admin endpoint never takes one: there it gets
+     * the ordinary challenge, like any unknown token.
      */
     private function readTokenActor(ServerRequestInterface $request, string $token, bool $adminEndpoint): McpActor|ResponseInterface
     {
-        if ($adminEndpoint || !$this->config->mcpReadTokenEnabled) {
+        if ($adminEndpoint) {
             $this->logger->warning('mcp.auth.invalid_token', ['admin_endpoint' => $adminEndpoint]);
 
             return $this->challenge($request);

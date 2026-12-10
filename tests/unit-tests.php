@@ -770,8 +770,6 @@ check('config: the public writings API is off by default', false === $config->pu
 check('config: exposes no instance-wide API tokens', !property_exists($config, 'publicApiToken') && !property_exists($config, 'workflowsApiToken'));
 $enabled = new Config($minimal + ['workflows_api_enabled' => true]);
 check('config: an explicit flag is honoured', true === $enabled->workflowsApiEnabled);
-check('config: the read-only MCP token is off by default', false === $config->mcpReadTokenEnabled);
-check('config: the read-only MCP token can be switched on', true === (new Config($minimal + ['mcp_read_token_enabled' => true]))->mcpReadTokenEnabled);
 
 // Each MCP endpoint is its own OAuth audience, and each has its own RFC 9728
 // metadata document. Sharing one audience would let an ordinary connector's
@@ -796,7 +794,6 @@ check(
 // living in the admin UI instead, so its absence from .env.example is the point.
 $envExample = (string) @file_get_contents(dirname(__DIR__) . '/.env.example');
 check('config: .env.example documents the workflows API switch', str_contains($envExample, 'WORKFLOWS_API_ENABLED=false'), '');
-check('config: .env.example documents the read-only MCP token switch', str_contains($envExample, 'MCP_READ_TOKEN_ENABLED=false'), '');
 check('config: .env.example no longer carries an instance-wide token', !str_contains($envExample, 'WORKFLOWS_API_TOKEN') && !str_contains($envExample, 'PUBLIC_API_TOKEN'));
 // The runner's unattended-run switch is documented in docs/WORKFLOWS.md, not here:
 // MemoryDown does not read it and holds no runner configuration, so listing it
@@ -2041,41 +2038,33 @@ $gateUsers = UserStore::at($gateRoot . '/auth');
 $gateUsers->create('reader', 'reader-password');
 $gateTokens = new TokenStore($gateRoot . '/auth', 3600, 86400, 600);
 $gateReadToken = $gateUsers->rotateToken('reader', UserStore::TOKEN_MCP_READ);
-$gateOn = new McpGate($gateTokens, $gateUsers, new Config($minimal + ['mcp_read_token_enabled' => true]));
-$gateOff = new McpGate($gateTokens, $gateUsers, new Config($minimal));
+$gate = new McpGate($gateTokens, $gateUsers, new Config($minimal));
 $gateRequest = static function (string $path, string $token) use ($httpFactory): \Psr\Http\Message\ServerRequestInterface {
     return $httpFactory->createServerRequest('POST', 'https://example.test' . $path)->withHeader('Authorization', 'Bearer ' . $token);
 };
 
-$reader = $gateOn->actor($gateRequest('/mcp', $gateReadToken));
+$reader = $gate->actor($gateRequest('/mcp', $gateReadToken));
 check('gate: the read-only token resolves to its account', $reader instanceof McpActor && 'reader' === $reader->user->id);
 check('gate: and marks the connection read-only', $reader instanceof McpActor && true === $reader->readOnly);
-$readerAtBase = $gateOn->actor($gateRequest('/', $gateReadToken));
+$readerAtBase = $gate->actor($gateRequest('/', $gateReadToken));
 check('gate: the base URL takes it as well', $readerAtBase instanceof McpActor && true === $readerAtBase->readOnly);
 
-$readerAtAll = $gateOn->actor($gateRequest('/mcp/all', $gateReadToken), adminEndpoint: true);
+$readerAtAll = $gate->actor($gateRequest('/mcp/all', $gateReadToken), adminEndpoint: true);
 check(
     'gate: /mcp/all answers it with the challenge',
     $readerAtAll instanceof ResponseInterface
         && 401 === $readerAtAll->getStatusCode()
         && str_contains($readerAtAll->getHeaderLine('WWW-Authenticate'), 'error="invalid_token"')
 );
-$readerOff = $gateOff->actor($gateRequest('/mcp', $gateReadToken));
-check(
-    'gate: with the switch off it is an unknown token',
-    $readerOff instanceof ResponseInterface
-        && 401 === $readerOff->getStatusCode()
-        && str_contains($readerOff->getHeaderLine('WWW-Authenticate'), 'resource_metadata="https://example.test/.well-known/oauth-protected-resource/mcp"')
-);
-$readerWrong = $gateOn->actor($gateRequest('/mcp', bin2hex(random_bytes(24))));
+$readerWrong = $gate->actor($gateRequest('/mcp', bin2hex(random_bytes(24))));
 check('gate: an unknown token of the same shape is refused', $readerWrong instanceof ResponseInterface && 401 === $readerWrong->getStatusCode());
-$readerWritings = $gateOn->actor($gateRequest('/mcp', $gateUsers->rotateToken('reader', UserStore::TOKEN_WRITINGS)));
+$readerWritings = $gate->actor($gateRequest('/mcp', $gateUsers->rotateToken('reader', UserStore::TOKEN_WRITINGS)));
 check('gate: a writings token of the same account is refused', $readerWritings instanceof ResponseInterface && 401 === $readerWritings->getStatusCode());
-$readerWorkflows = $gateOn->actor($gateRequest('/mcp', $gateUsers->rotateToken('reader', UserStore::TOKEN_WORKFLOWS)));
+$readerWorkflows = $gate->actor($gateRequest('/mcp', $gateUsers->rotateToken('reader', UserStore::TOKEN_WORKFLOWS)));
 check('gate: a workflows token of the same account is refused', $readerWorkflows instanceof ResponseInterface && 401 === $readerWorkflows->getStatusCode());
 
 $gateAccess = $gateTokens->createAccessToken('client-1', [TokenStore::SCOPE], 'https://example.test/mcp', 'reader', $gateUsers->get('reader')->authEpoch);
-$oauthActor = $gateOn->actor($gateRequest('/mcp', $gateAccess));
+$oauthActor = $gate->actor($gateRequest('/mcp', $gateAccess));
 check('gate: an OAuth access token still gets the full tool set', $oauthActor instanceof McpActor && false === $oauthActor->readOnly);
 
 /* ------------------------------------------------------------------ *
