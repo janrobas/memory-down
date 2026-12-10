@@ -11,7 +11,7 @@ version lives in `config.php` (`app_version`).
 2. Tag that commit: `git tag -a v<version> -m "MemoryDown <version>"`.
 3. Push with tags: `git push --follow-tags`.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-10
 
 ### Added
 - **A read-only MCP token for server-to-server clients.** An application that

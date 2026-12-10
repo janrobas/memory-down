@@ -85,7 +85,7 @@ return [
     'app_env' => $__env('APP_ENV', 'development'),
 
     'app_name' => 'MemoryDown',
-    'app_version' => '1.0.2',
+    'app_version' => '1.1.0',
 
     // Language of the admin interface when the visitor's browser asks for one
     // this UI does not have: sl, en or it. It is a UI preference only — memory,
