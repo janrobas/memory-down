@@ -33,12 +33,16 @@ final class UserStore
     /** @var list<string> */
     public const ROLES = [self::ROLE_ADMIN, self::ROLE_USER];
 
-    /** Kinds of API token a user can hold (see the read-only publishing APIs). */
+    /**
+     * Kinds of API token a user can hold: the keys of the read-only publishing
+     * APIs, and the static read-only MCP token of a server-to-server client.
+     */
     public const TOKEN_WRITINGS = 'writings';
     public const TOKEN_WORKFLOWS = 'workflows';
+    public const TOKEN_MCP_READ = 'mcp_read';
 
     /** @var list<string> */
-    public const TOKENS = [self::TOKEN_WRITINGS, self::TOKEN_WORKFLOWS];
+    public const TOKENS = [self::TOKEN_WRITINGS, self::TOKEN_WORKFLOWS, self::TOKEN_MCP_READ];
 
     /**
      * Allowed user ids. Deliberately stricter than the memory-category pattern:
@@ -330,9 +334,12 @@ final class UserStore
      * $revoke asks for an auth-epoch bump, which is what invalidates the
      * account's live sessions and OAuth tokens. Anything that changes what the
      * account *is* (its password, its role, whether it is enabled) asks for it;
-     * rotating a publishing API token does not, because that token guards a
-     * read-only export of the writings or workflows category and has nothing to
-     * do with the MCP session someone is in the middle of.
+     * rotating an API token does not, because that token belongs to an
+     * integration (a website, a runner, a server-to-server MCP client) and has
+     * nothing to do with the session someone is in the middle of. The API
+     * tokens are not stamped with the epoch either, so a password change leaves
+     * them working: they stop when they are rotated or cleared, or when the
+     * account is disabled or deleted.
      *
      * @param callable(array<string, mixed>): array<string, mixed> $change
      */

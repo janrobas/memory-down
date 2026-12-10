@@ -187,6 +187,19 @@ return [
     ),
 
     // -----------------------------------------------------------------------
+    // Read-only MCP token: a static per-account bearer token that a
+    // server-to-server MCP client sends to /mcp (or the base URL) instead of
+    // going through OAuth. That connection has the four read tools only, so
+    // nothing can be written with it. Disabled by default. Each account
+    // generates its own token in the admin UI under Settings; while this is
+    // off, such a token is answered like any unknown token (401).
+    // -----------------------------------------------------------------------
+    'mcp_read_token_enabled' => filter_var(
+        $__env('MCP_READ_TOKEN_ENABLED', 'false'),
+        FILTER_VALIDATE_BOOL
+    ),
+
+    // -----------------------------------------------------------------------
     // Lightweight per-IP rate limiting for the OAuth token and consent
     // endpoints (fixed window, file-backed; no daemon required).
     // -----------------------------------------------------------------------

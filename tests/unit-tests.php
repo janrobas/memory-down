@@ -18,10 +18,13 @@ declare(strict_types=1);
 require dirname(__DIR__) . '/vendor/autoload.php';
 
 use MemoryDown\Config;
+use MemoryDown\Auth\McpActor;
+use MemoryDown\Auth\McpGate;
 use MemoryDown\Auth\TokenStore;
 use MemoryDown\I18n\Categories;
 use MemoryDown\I18n\Locale;
 use MemoryDown\I18n\Translator;
+use MemoryDown\Mcp\McpServerFactory;
 use MemoryDown\Mcp\MemoryTools;
 use MemoryDown\Memory\Frontmatter;
 use MemoryDown\Memory\MemoryIndex;
@@ -44,6 +47,7 @@ use MemoryDown\Users\UserPaths;
 use MemoryDown\Users\UserServicesFactory;
 use MemoryDown\Users\UserStore;
 use MemoryDown\Workflows\WorkflowCatalog;
+use Psr\Http\Message\ResponseInterface;
 
 $passed = 0;
 $failed = 0;
@@ -766,6 +770,8 @@ check('config: the public writings API is off by default', false === $config->pu
 check('config: exposes no instance-wide API tokens', !property_exists($config, 'publicApiToken') && !property_exists($config, 'workflowsApiToken'));
 $enabled = new Config($minimal + ['workflows_api_enabled' => true]);
 check('config: an explicit flag is honoured', true === $enabled->workflowsApiEnabled);
+check('config: the read-only MCP token is off by default', false === $config->mcpReadTokenEnabled);
+check('config: the read-only MCP token can be switched on', true === (new Config($minimal + ['mcp_read_token_enabled' => true]))->mcpReadTokenEnabled);
 
 // Each MCP endpoint is its own OAuth audience, and each has its own RFC 9728
 // metadata document. Sharing one audience would let an ordinary connector's
@@ -790,6 +796,7 @@ check(
 // living in the admin UI instead, so its absence from .env.example is the point.
 $envExample = (string) @file_get_contents(dirname(__DIR__) . '/.env.example');
 check('config: .env.example documents the workflows API switch', str_contains($envExample, 'WORKFLOWS_API_ENABLED=false'), '');
+check('config: .env.example documents the read-only MCP token switch', str_contains($envExample, 'MCP_READ_TOKEN_ENABLED=false'), '');
 check('config: .env.example no longer carries an instance-wide token', !str_contains($envExample, 'WORKFLOWS_API_TOKEN') && !str_contains($envExample, 'PUBLIC_API_TOKEN'));
 // The runner's unattended-run switch is documented in docs/WORKFLOWS.md, not here:
 // MemoryDown does not read it and holds no runner configuration, so listing it
@@ -1480,9 +1487,25 @@ check('users: an unknown token kind is refused', $refuses(static fn () => $userS
 $userStore->clearToken('alice', UserStore::TOKEN_WRITINGS);
 check('users: a cleared token stops working', null === $userStore->verifyToken(UserStore::TOKEN_WRITINGS, $writingsToken));
 
+// The read-only MCP token is the same kind of credential, for a server-to-server
+// MCP client.
+$readToken = $userStore->rotateToken('alice', UserStore::TOKEN_MCP_READ);
+check('users: a read-only MCP token looks random', 1 === preg_match('/^[0-9a-f]{48}$/', $readToken), $readToken);
+check('users: the read-only MCP token resolves to its account', 'alice' === $userStore->verifyToken(UserStore::TOKEN_MCP_READ, $readToken)?->id);
+check(
+    'users: it does not work as a writings or workflows token',
+    null === $userStore->verifyToken(UserStore::TOKEN_WRITINGS, $readToken) && null === $userStore->verifyToken(UserStore::TOKEN_WORKFLOWS, $readToken)
+);
+$rotatedReadToken = $userStore->rotateToken('alice', UserStore::TOKEN_MCP_READ);
+check('users: a rotated read-only MCP token replaces the old one', null === $userStore->verifyToken(UserStore::TOKEN_MCP_READ, $readToken));
+check('users: the new value resolves to the account', 'alice' === $userStore->verifyToken(UserStore::TOKEN_MCP_READ, $rotatedReadToken)?->id);
+
 // The auth epoch is what invalidates sessions and OAuth tokens downstream.
 $userStore->setPassword('alice', 'alice-password-2');
 check('users: a password change bumps the epoch', $userStore->get('alice')->authEpoch > $epoch);
+check('users: a password change leaves the read-only MCP token working', 'alice' === $userStore->verifyToken(UserStore::TOKEN_MCP_READ, $rotatedReadToken)?->id);
+$userStore->clearToken('alice', UserStore::TOKEN_MCP_READ);
+check('users: a cleared read-only MCP token resolves to nobody', null === $userStore->verifyToken(UserStore::TOKEN_MCP_READ, $rotatedReadToken));
 check('users: the new password verifies', null !== $userStore->verify('alice', 'alice-password-2'));
 check('users: the old password does not', null === $userStore->verify('alice', 'alice-password'));
 
@@ -1496,8 +1519,10 @@ check('users: still an enabled admin after those refusals', true === $userStore-
 $userStore->create('bob', 'bob-password');
 check('users: a second account starts as a plain user', 'user' === $userStore->get('bob')?->role);
 $bobToken = $userStore->rotateToken('bob', UserStore::TOKEN_WRITINGS);
+$bobReadToken = $userStore->rotateToken('bob', UserStore::TOKEN_MCP_READ);
 $userStore->setEnabled('bob', false);
 check('users: a disabled account is not resolved by its token', null === $userStore->verifyToken(UserStore::TOKEN_WRITINGS, $bobToken));
+check('users: nor by its read-only MCP token', null === $userStore->verifyToken(UserStore::TOKEN_MCP_READ, $bobReadToken));
 check('users: a disabled account can still be told it is disabled', null !== $userStore->verify('bob', 'bob-password'));
 $userStore->setRole('bob', UserStore::ROLE_ADMIN);
 check('users: a disabled admin does not count as the way back in', $refuses(static fn () => $userStore->setRole('alice', UserStore::ROLE_USER)));
@@ -1506,6 +1531,7 @@ $userStore->setRole('alice', UserStore::ROLE_USER);
 check('users: with a second enabled admin the first can be demoted', 'user' === $userStore->get('alice')?->role);
 $userStore->setRole('alice', UserStore::ROLE_ADMIN);
 check('users: deleting removes the record', null !== $userStore->delete('bob') && !$userStore->has('bob'));
+check('users: a deleted account\'s read-only MCP token resolves to nobody', null === $userStore->verifyToken(UserStore::TOKEN_MCP_READ, $bobReadToken));
 check('users: the account left behind is untouched', 'admin' === $userStore->get('alice')?->role && $userStore->get('alice')?->enabled === true);
 
 /* ------------------------------------------------------------------ *
@@ -1952,6 +1978,42 @@ check('private: none of the refusals changed the body', str_contains((string) @f
 $rememberedAgain = $callTool($bobTools, 'remember', ['content' => 'Bob private diary: nobody may read this.', 'title' => 'Bob diary', 'category' => 'notes']);
 check('private: remember creates a new entry instead of rewriting the hidden one', 'created' === ($rememberedAgain['data']['action'] ?? ''), json_encode($rememberedAgain));
 
+// The read-only connection: one corpus, the read tools only, and private entries
+// hidden exactly as on the ordinary connector.
+$readOnlyTools = (new MemoryTools(UserCorpora::only($toolUsers, $toolFactory, 'bob'), 'bob', readOnly: true))->definitions();
+$readOnlyNames = array_column($readOnlyTools, 'name');
+sort($readOnlyNames);
+check('read-only: only the four read tools exist', ['list_memory', 'read_memory', 'recall', 'search_memory'] === $readOnlyNames, json_encode($readOnlyNames));
+check(
+    'read-only: every one of them is annotated read-only',
+    [] === array_filter($readOnlyTools, static fn (array $tool): bool => true !== $tool['annotations']->readOnlyHint)
+);
+
+$orchard = $toolFactory->for('bob')->memory->create('Bob planted an orchard of plum trees.', 'Bob orchard', 'facts');
+$readOnlySearch = $callTool($readOnlyTools, 'search_memory', ['query' => 'orchard']);
+check('read-only: search_memory reads the account', $orchard['id'] === ($readOnlySearch['data']['results'][0]['id'] ?? ''), json_encode($readOnlySearch['data']));
+$readOnlyFull = $callTool($readOnlyTools, 'read_memory', ['id' => $orchard['id']]);
+check('read-only: read_memory returns the whole body', str_contains((string) ($readOnlyFull['data']['memory']['body'] ?? ''), 'plum trees'), json_encode($readOnlyFull['data']));
+$readOnlyHidden = $callTool($readOnlyTools, 'search_memory', ['query' => 'diary']);
+check(
+    'read-only: search_memory does not find a private entry',
+    !in_array($diary['id'], array_column($readOnlyHidden['data']['results'] ?? [], 'id'), true),
+    json_encode($readOnlyHidden['data'])
+);
+$readOnlyList = $callTool($readOnlyTools, 'list_memory', ['limit' => 50]);
+check('read-only: list_memory does not list it', !in_array($diary['id'], array_column($readOnlyList['data']['memories'] ?? [], 'id'), true), json_encode($readOnlyList['data']));
+$readOnlyRecall = $callTool($readOnlyTools, 'recall', ['query' => 'diary']);
+check('read-only: recall does not load it', !in_array($diary['id'], array_column($readOnlyRecall['data']['memories'] ?? [], 'id'), true), json_encode($readOnlyRecall['data']));
+$readOnlyRead = $callTool($readOnlyTools, 'read_memory', ['id' => $diary['id']]);
+check('read-only: read_memory refuses it', true === $readOnlyRead['isError'] && str_contains(strtolower($readOnlyRead['text']), 'private'), $readOnlyRead['text']);
+
+$readOnlyInstructions = McpServerFactory::INSTRUCTIONS_READ_ONLY;
+check(
+    'read-only: the instructions never mention a write tool',
+    !str_contains($readOnlyInstructions, 'remember') && !str_contains($readOnlyInstructions, 'update_memory') && !str_contains($readOnlyInstructions, 'forget_memory')
+);
+check('read-only: the instructions say the connection is read-only', str_contains($readOnlyInstructions, 'READ-ONLY'));
+
 // The two read-only APIs answer as if a private entry did not exist.
 $pubStore = new MemoryStore($root . '/private-publish');
 $secretWriting = $pubStore->create('A post that must stay private.', 'Secret post', 'writings', public: true, private: true);
@@ -1966,6 +2028,55 @@ $openWorkflow = $wfStore->create("TODO: draft\n", 'Open workflow', 'workflows', 
 $wfCatalog = new WorkflowCatalog($wfStore);
 check('private: a private definition is withheld', null === $wfCatalog->get($hiddenWorkflow['id']));
 check('private: and it is not listed', [$openWorkflow['id']] === array_column($wfCatalog->list()['workflows'], 'id'), json_encode(array_column($wfCatalog->list()['workflows'], 'id')));
+
+/* ------------------------------------------------------------------ *
+ *  MCP gate: the read-only token next to OAuth access tokens
+ * ------------------------------------------------------------------ */
+
+section('MCP: the read-only token at the gate');
+
+$gateRoot = $root . '/mcp-gate';
+@mkdir($gateRoot . '/auth', 0775, true);
+$gateUsers = UserStore::at($gateRoot . '/auth');
+$gateUsers->create('reader', 'reader-password');
+$gateTokens = new TokenStore($gateRoot . '/auth', 3600, 86400, 600);
+$gateReadToken = $gateUsers->rotateToken('reader', UserStore::TOKEN_MCP_READ);
+$gateOn = new McpGate($gateTokens, $gateUsers, new Config($minimal + ['mcp_read_token_enabled' => true]));
+$gateOff = new McpGate($gateTokens, $gateUsers, new Config($minimal));
+$gateRequest = static function (string $path, string $token) use ($httpFactory): \Psr\Http\Message\ServerRequestInterface {
+    return $httpFactory->createServerRequest('POST', 'https://example.test' . $path)->withHeader('Authorization', 'Bearer ' . $token);
+};
+
+$reader = $gateOn->actor($gateRequest('/mcp', $gateReadToken));
+check('gate: the read-only token resolves to its account', $reader instanceof McpActor && 'reader' === $reader->user->id);
+check('gate: and marks the connection read-only', $reader instanceof McpActor && true === $reader->readOnly);
+$readerAtBase = $gateOn->actor($gateRequest('/', $gateReadToken));
+check('gate: the base URL takes it as well', $readerAtBase instanceof McpActor && true === $readerAtBase->readOnly);
+
+$readerAtAll = $gateOn->actor($gateRequest('/mcp/all', $gateReadToken), adminEndpoint: true);
+check(
+    'gate: /mcp/all answers it with the challenge',
+    $readerAtAll instanceof ResponseInterface
+        && 401 === $readerAtAll->getStatusCode()
+        && str_contains($readerAtAll->getHeaderLine('WWW-Authenticate'), 'error="invalid_token"')
+);
+$readerOff = $gateOff->actor($gateRequest('/mcp', $gateReadToken));
+check(
+    'gate: with the switch off it is an unknown token',
+    $readerOff instanceof ResponseInterface
+        && 401 === $readerOff->getStatusCode()
+        && str_contains($readerOff->getHeaderLine('WWW-Authenticate'), 'resource_metadata="https://example.test/.well-known/oauth-protected-resource/mcp"')
+);
+$readerWrong = $gateOn->actor($gateRequest('/mcp', bin2hex(random_bytes(24))));
+check('gate: an unknown token of the same shape is refused', $readerWrong instanceof ResponseInterface && 401 === $readerWrong->getStatusCode());
+$readerWritings = $gateOn->actor($gateRequest('/mcp', $gateUsers->rotateToken('reader', UserStore::TOKEN_WRITINGS)));
+check('gate: a writings token of the same account is refused', $readerWritings instanceof ResponseInterface && 401 === $readerWritings->getStatusCode());
+$readerWorkflows = $gateOn->actor($gateRequest('/mcp', $gateUsers->rotateToken('reader', UserStore::TOKEN_WORKFLOWS)));
+check('gate: a workflows token of the same account is refused', $readerWorkflows instanceof ResponseInterface && 401 === $readerWorkflows->getStatusCode());
+
+$gateAccess = $gateTokens->createAccessToken('client-1', [TokenStore::SCOPE], 'https://example.test/mcp', 'reader', $gateUsers->get('reader')->authEpoch);
+$oauthActor = $gateOn->actor($gateRequest('/mcp', $gateAccess));
+check('gate: an OAuth access token still gets the full tool set', $oauthActor instanceof McpActor && false === $oauthActor->readOnly);
 
 /* ------------------------------------------------------------------ *
  *  Summary

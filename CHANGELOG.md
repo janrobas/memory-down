@@ -14,6 +14,16 @@ version lives in `config.php` (`app_version`).
 ## [Unreleased]
 
 ### Added
+- **A read-only MCP token for server-to-server clients.** An application that
+  calls MemoryDown from its own backend can connect to `/mcp` (or the base URL)
+  with a static per-account token instead of OAuth: `mcp_read`, generated,
+  rotated and cleared like the writings and workflows tokens, in Settings or by
+  an admin in Users. That connection has only `search_memory`, `read_memory`,
+  `recall` and `list_memory` — the write tools are not registered at all — and
+  read-only server instructions, its own MCP session scope, and no way onto
+  `/mcp/all`. Off unless `MCP_READ_TOKEN_ENABLED=true`. Like the other API
+  tokens it survives a password change; rotating, clearing, disabling or deleting
+  the account stops it on the next request.
 - **Category names are translated in the interface — and only there.** The twelve
   built-in categories read "Nastavitve", "Zapiski", "Besedila" in Slovenian
   ("Preferenze", "Note", "Pubblicazioni" in Italian), in the sidebar, the chips,

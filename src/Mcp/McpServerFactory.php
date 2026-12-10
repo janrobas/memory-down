@@ -40,9 +40,14 @@ use Psr\Http\Message\ServerRequestInterface;
  *    once. It has its own audience, its own sessions and its own instructions,
  *    so the two never contaminate each other.
  *
+ * `/mcp` and the base URL also take an account's static read-only MCP token,
+ * for a server-to-server client. That connection gets the read tools only and
+ * instructions that never ask the model to write.
+ *
  * MCP sessions are kept per user (data/sessions/mcp/<id>), and the admin
- * connector's sessions live one level deeper (<id>/all), so a session id
- * belonging to one account — or one connector — cannot be resumed by another.
+ * connector's and the read-only connection's sessions live one level deeper
+ * (<id>/all, <id>/read), so a session id belonging to one account — or one
+ * connector — cannot be resumed by another.
  */
 final class McpServerFactory
 {
@@ -103,6 +108,43 @@ You are not limited to one person's memory here. Every tool takes an optional "o
 - Disabled accounts are not visible at all: they cannot be searched, read or written.
 TXT;
 
+    /**
+     * The instructions of a read-only connection (the static read-only MCP
+     * token). They replace the base text instead of adding to it, because the
+     * base text tells the model when and how to write, and here it cannot.
+     */
+    public const INSTRUCTIONS_READ_ONLY = <<<'TXT'
+You have READ-ONLY access to a persistent memory store backed by Markdown files.
+
+This connection cannot create, change or delete anything: only the four tools below exist here. Use them to look information up and answer from it.
+- search_memory and list_memory return short snippets and metadata only: call read_memory to read an entry in full.
+- recall loads the entries most relevant to a topic, with their bodies.
+- Answer from what the entries actually say. If nothing relevant is found, say so instead of guessing.
+
+Categories:
+- preferences: durable preferences and settings
+- projects: ongoing project context and state
+- decisions: decisions and the reasoning behind them
+- workflows: recurring processes and procedures
+- ideas: thoughts, proposals or possibilities
+- references: durable pointers — links, systems, docs, configs
+- goals: things to achieve
+- facts: general durable facts
+- people: information about people
+- context: long-term situational context
+- notes: anything that does not clearly fit the categories above
+- writings: published posts
+
+Privacy:
+- Some entries are marked PRIVATE by the account owner. They are not part of this corpus: they never appear in search_memory, recall or list_memory, they are not counted, and read_memory refuses them by id.
+
+Tools:
+- search_memory: full-text search over the corpus (returns short snippets)
+- read_memory: read one entry in full by id or path (search/list return snippets only)
+- recall: pull memories relevant to the conversation
+- list_memory: see what is stored
+TXT;
+
     public static function build(UserServices $services, string $userId): Server
     {
         $kernel = Kernel::get();
@@ -130,6 +172,23 @@ TXT;
             new MemoryTools($corpora, $admin->id, crossAccount: true),
             $admin->id . DIRECTORY_SEPARATOR . 'all',
             self::INSTRUCTIONS . "\n\n" . self::INSTRUCTIONS_ADMIN . "\n\n" . \MemoryDown\Memory\RecommendedTags::summary(),
+        );
+    }
+
+    /**
+     * The server behind a read-only MCP token: one account, read tools only.
+     *
+     * The write tools are not registered at all, so the SDK can neither list
+     * nor dispatch them, whatever the model is told.
+     */
+    public static function buildReadOnly(User $user): Server
+    {
+        $kernel = Kernel::get();
+
+        return self::server(
+            new MemoryTools(UserCorpora::only($kernel->users, $kernel->userServices, $user->id), $user->id, readOnly: true),
+            $user->id . DIRECTORY_SEPARATOR . 'read',
+            self::INSTRUCTIONS_READ_ONLY,
         );
     }
 
@@ -193,7 +252,12 @@ TXT;
             return $actor;
         }
 
-        $server = self::build($kernel->userServices->for($actor->id), $actor->id);
+        if ($actor->readOnly) {
+            return self::buildReadOnly($actor->user)->run(self::transport($request));
+        }
+
+        $userId = $actor->user->id;
+        $server = self::build($kernel->userServices->for($userId), $userId);
 
         return $server->run(self::transport($request));
     }
@@ -210,6 +274,6 @@ TXT;
             return $actor;
         }
 
-        return self::buildAdmin($actor)->run(self::transport($request));
+        return self::buildAdmin($actor->user)->run(self::transport($request));
     }
 }

@@ -126,7 +126,7 @@ $h = static fn (string $v): string => WebApp::h($v);
             <?php if ($own): ?>
               <p class="muted"><?= $t('users.own_tokens') ?></p>
             <?php else: ?>
-              <?php foreach ([UserStore::TOKEN_WRITINGS, UserStore::TOKEN_WORKFLOWS] as $kind): ?>
+              <?php foreach (UserStore::TOKENS as $kind): ?>
                 <?php $token = $tokens[$id][$kind] ?? ['token' => '', 'enabled' => false]; ?>
                 <?php $kindName = $t('settings.' . $kind . '_name'); ?>
                 <div class="inline-form">

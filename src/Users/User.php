@@ -14,7 +14,8 @@ namespace MemoryDown\Users;
  *  - the password opens BOTH the admin UI and the OAuth consent page, so there
  *    is one secret per person instead of an admin password plus a separate
  *    consent password;
- *  - the API tokens are the per-user keys of the read-only publishing APIs;
+ *  - the API tokens are the per-user keys of the read-only publishing APIs
+ *    and of the read-only MCP connection;
  *  - `sub` in every issued OAuth token is this id, which is how a bearer token
  *    on /mcp is resolved back to the corpus it may touch.
  *

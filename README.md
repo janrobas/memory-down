@@ -197,6 +197,7 @@ in the hosting panel or php.ini win over `.env`.
 | `INDEX_ENABLED` | `true` | Build the SQLite FTS5 search index (one per account) |
 | `PUBLIC_API_ENABLED` | `false` | Serve published writings read-only at `/public/writings` |
 | `WORKFLOWS_API_ENABLED` | `false` | Serve the `workflows` category read-only at `/api/workflows` |
+| `MCP_READ_TOKEN_ENABLED` | `false` | Accept each account's static read-only MCP token on `/mcp` and the base URL, for server-to-server MCP clients (read tools only) |
 | `RATE_LIMIT_ENABLED` | `true` | Per-IP rate limiting on the OAuth token + consent endpoints and the admin sign-in + setup forms |
 | `RATE_LIMIT_TOKEN_MAX` | `30` | Max token requests per IP per window |
 | `RATE_LIMIT_CONSENT_MAX` | `10` | Max consent submissions per IP per window |
@@ -284,11 +285,15 @@ Upgrading) and goes straight to the login page.
 Your own password and your own API tokens, for anybody who is signed in:
 
 - **Password.** This is also the password MCP clients use on the consent page.
-  Changing it invalidates every other session and every MCP token of that
-  account and signs them out; you stay signed in where you changed it.
-- **API tokens.** One per publishing API (`writings`, `workflows`). Generate,
-  rotate and clear them here, and read them back whenever you need to copy one
-  somewhere. *Rotating* is immediate: whatever used the old token stops working.
+  Changing it invalidates every other session and every OAuth token of that
+  account and signs them out; you stay signed in where you changed it. The API
+  tokens below keep working.
+- **API tokens.** One per publishing API (`writings`, `workflows`), plus the
+  read-only MCP token (`mcp_read`, see
+  [Server-to-server clients](#server-to-server-clients-the-read-only-mcp-token)).
+  Generate, rotate and clear them here, and read them back whenever you need to
+  copy one somewhere. *Rotating* is immediate: whatever used the old token stops
+  working.
 - **Backup** of your own memory.
 
 ### Users (`/ui/users`, admins only)
@@ -300,9 +305,11 @@ reset a password, hand out an API token, and delete.
 - **An admin sees the accounts and can download their memory. Nothing else.**
   There is no way to browse or edit another account's entries from the UI: the
   isolation the storage layout gives is not undone by a convenient button.
-- **Disabling** an account stops it everywhere at once — sessions, MCP tokens and
-  API tokens — and **re-enabling does not revive them**, because a token is
-  stamped with the account's credential epoch.
+- **Disabling** an account stops it everywhere at once — sessions, OAuth tokens
+  and API tokens. **Re-enabling does not revive the sessions and OAuth tokens**,
+  because they are stamped with the account's credential epoch; the API tokens
+  (including the read-only MCP token) come back with the account, so rotate them
+  if they must not.
 - **Deleting** an account removes its record and moves its whole directory to
   `data/users/.trash/<timestamp>__<username>/`. Nothing is erased; nothing in the
   app can see it again, and you can put it back over FTP.
@@ -715,13 +722,57 @@ Things worth knowing before you point an agent at it:
 The ordinary `/mcp` connector never offers `owner`: the argument is not in its tool
 schemas at all, so an agent there cannot even ask for another corpus.
 
+### Server-to-server clients: the read-only MCP token
+
+An application that calls MemoryDown from its own server (for example an AI
+assistant inside another web app) cannot walk through the OAuth consent page. It
+can use a static **read-only MCP token** instead:
+
+1. Set `MCP_READ_TOKEN_ENABLED=true`.
+2. Create an account that holds only what the client may read (e.g. `predmeti`
+   for course material), so the token can never reach anybody's personal memory.
+3. Generate the token for that account: *Settings* when signed in as it, or
+   *Users → Password, tokens & delete* when an admin hands one out for another
+   account.
+4. Point the client's MCP connection at `https://memory.example.com/mcp` (the base
+   URL works too) and send `Authorization: Bearer <token>` on every request.
+
+```bash
+curl -s https://memory.example.com/mcp \
+  -H "Authorization: Bearer $MCP_READ_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"my-app","version":"1.0"}}}'
+```
+
+What that connection can and cannot do:
+
+- **Read only, by construction.** It has four tools — `search_memory`,
+  `read_memory`, `recall`, `list_memory`. `remember`, `update_memory` and
+  `forget_memory` are not registered on it at all, so no prompt can make the model
+  call them, and its server instructions never ask it to write.
+- **One account.** The token's account decides whose memory is served; private
+  entries stay hidden, as on every connector.
+- **Not on `/mcp/all`.** The admin connector answers it with the ordinary `401`
+  challenge.
+- **Its own MCP sessions** (`data/sessions/mcp/<account>/read`), so a session
+  cannot be carried over to or from an OAuth connection of the same account.
+- **Revocation.** Rotating or clearing the token, or disabling or deleting the
+  account, stops it on the next request. A **password change does not**: it is
+  an integration credential, and a routine password change must not cut off a
+  running integration. Re-enabling a disabled account brings the same token back.
+- With the switch off, the token is answered like any unknown token (`401` with
+  the OAuth challenge); `/mcp` keeps working for OAuth clients either way.
+- The token value is never logged; each use is logged as `mcp.auth.read_token`
+  with the account name.
+
 ## Testing & diagnostics
 
 ```bash
 curl -s https://memory.example.com/health
 composer test              # unit tests + full protocol chain
 php tests/unit-tests.php   # frontmatter (incl. CRLF), path guards, accounts, migration, search query, rate limiter
-php tests/run-tests.php    # chain: health → discovery → 401 → DCR → consent → token → MCP → tools → accounts → admin connector → revocation → rate limits → traversal
+php tests/run-tests.php    # chain: health → discovery → 401 → DCR → consent → token → MCP → tools → accounts → admin connector → read-only token → revocation → rate limits → traversal
 ```
 
 `/health` reports `checks.users` (how many accounts exist) and
@@ -759,10 +810,16 @@ and whether MCP session storage is writable.
   moved, archived or deleted by an agent — only proposed, for you to activate.
 - Passwords are stored as one-way hashes and never logged. Each account has one,
   used for both the admin UI and the MCP consent page.
-- Tokens carry the account's **credential epoch**: changing a password, changing
-  a role, disabling or deleting an account invalidates every session, MCP token
-  and API token it held, without a sweep and without a daemon. Re-enabling an
-  account does not revive them.
+- Sessions and OAuth tokens carry the account's **credential epoch**: changing a
+  password, changing a role, disabling or deleting an account invalidates every
+  session and OAuth token it held, without a sweep and without a daemon.
+  Re-enabling an account does not revive them. API tokens (`writings`,
+  `workflows`, `mcp_read`) carry no epoch: rotating or clearing one revokes it,
+  disabling or deleting the account stops it, and a password change does not.
+- The **read-only MCP token** is the one static credential `/mcp` accepts besides
+  OAuth. It is off unless `MCP_READ_TOKEN_ENABLED=true`, refused on `/mcp/all`,
+  and its connection has no write tools registered, so whatever its client's
+  model is told, it cannot change memory.
 - **Refresh tokens are rotated** on every use, and presenting one that was
   already rotated revokes its whole family — the replacement stops working too.
   The error returned is the same plain `invalid_grant`, so the replay is never
@@ -803,8 +860,9 @@ and whether MCP session storage is writable.
 - Keyword/BM25 search — no embeddings or vector search.
 - Public OAuth clients only (`none` + PKCE). Revoking a single connection is
   done at the RFC 7009 revocation endpoint; revoking *everything* an account
-  holds is done by disabling the account or changing its password, which
-  invalidates its tokens at once.
+  holds is done by disabling the account, which stops its sessions and tokens
+  at once. A password change invalidates sessions and OAuth tokens only; the API
+  tokens, the read-only MCP token included, are rotated or cleared on their own.
 - Accounts are single-owner: one instance per household/team, not a hosted
   multi-tenant service. There is no self-service sign-up (an admin creates
   accounts) and no per-account quotas.

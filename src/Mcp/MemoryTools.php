@@ -28,7 +28,11 @@ use MemoryDown\Memory\RecommendedTags;
  *    that can be made at all;
  *  - the admin connector (`/mcp/all`) sees every enabled account. There every
  *    tool gains `owner`, results are labelled with the account they came from,
- *    and reads with no owner search across all of them.
+ *    and reads with no owner search across all of them;
+ *  - a read-only connection (the static read-only MCP token on `/mcp`) sees one
+ *    corpus like the ordinary connector, but the write tools are not defined at
+ *    all. The SDK can only list and dispatch what it was given, so no prompt
+ *    can reach remember, update_memory or forget_memory there.
  *
  * Keeping one implementation matters more than it looks: the per-account
  * protections (writings read-only, the reserved `executable` tag, the trash,
@@ -48,17 +52,28 @@ final class MemoryTools
      * @param string  $owner     the acting account: the default target for
      *                           writes, and the only one on `/mcp`
      * @param bool    $crossAccount whether the `owner` argument is offered
+     * @param bool    $readOnly  whether the write tools are left out
      */
     public function __construct(
         private readonly Corpora $corpora,
         private readonly string $owner,
         private readonly bool $crossAccount = false,
+        private readonly bool $readOnly = false,
     ) {
     }
 
     /** @return array{handler: callable, name: string, description: string, annotations: ToolAnnotations, inputSchema: array<string, mixed>}[] */
     public function definitions(): array
     {
+        if ($this->readOnly) {
+            return [
+                $this->recall(),
+                $this->searchMemory(),
+                $this->readMemory(),
+                $this->listMemory(),
+            ];
+        }
+
         return [
             $this->remember(),
             $this->recall(),

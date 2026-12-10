@@ -2,8 +2,8 @@
 /**
  * Settings: the account you are signed in as, and the two things only you can
  * change about it — the password (which is also the OAuth consent password, so
- * changing it signs out every other session and MCP connection) and the API
- * tokens of the read-only publishing APIs.
+ * changing it signs out every other session and OAuth MCP connection) and the
+ * API tokens of the read-only publishing APIs and the read-only MCP token.
  *
  * `$te` escapes what it renders; `$t` is used for the two or three notes whose
  * catalogue value carries its own <code> markup.
@@ -27,11 +27,19 @@ $labels = [
         'name' => $te('settings.writings_name'),
         'name_raw' => $t('settings.writings_name'),
         'what' => $te('settings.writings_what'),
+        'setting' => 'PUBLIC_API_ENABLED',
     ],
     UserStore::TOKEN_WORKFLOWS => [
         'name' => $te('settings.workflows_name'),
         'name_raw' => $t('settings.workflows_name'),
         'what' => $te('settings.workflows_what'),
+        'setting' => 'WORKFLOWS_API_ENABLED',
+    ],
+    UserStore::TOKEN_MCP_READ => [
+        'name' => $te('settings.mcp_read_name'),
+        'name_raw' => $t('settings.mcp_read_name'),
+        'what' => $te('settings.mcp_read_what'),
+        'setting' => 'MCP_READ_TOKEN_ENABLED',
     ],
 ];
 ?>
@@ -102,7 +110,7 @@ $labels = [
         <p class="muted">
           <?= $label['what'] ?>.
           <?php if (!$entry['enabled']): ?>
-            <strong><?= $t('settings.api_disabled') ?></strong>
+            <strong><?= $t('settings.api_disabled', ['setting' => $label['setting']]) ?></strong>
           <?php endif; ?>
         </p>
 

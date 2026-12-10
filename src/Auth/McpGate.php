@@ -6,7 +6,6 @@ namespace MemoryDown\Auth;
 
 use MemoryDown\Config;
 use MemoryDown\Support\BearerToken;
-use MemoryDown\Users\User;
 use MemoryDown\Users\UserStore;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -43,6 +42,16 @@ use Psr\Log\LoggerInterface;
  *   - its `sub` names an account that still exists and is enabled;
  *   - its `epoch` is that account's current auth epoch, so a password change,
  *     a disable or a role change invalidates every token minted before it.
+ *
+ * A bearer token that is not an OAuth access token may still be an account's
+ * static read-only MCP token (UserStore::TOKEN_MCP_READ), for a server-to-server
+ * client that cannot walk through OAuth. It is accepted only on the base URL
+ * and `/mcp`, only while MCP_READ_TOKEN_ENABLED is on, and only for an enabled
+ * account; otherwise it gets the same challenge as any unknown token. Such a
+ * connection is read-only: the caller builds a server without the write tools.
+ * Like the publishing API tokens it carries no epoch, so a password change does
+ * not revoke it; rotating or clearing it, or disabling or deleting the account,
+ * does.
  */
 final class McpGate
 {
@@ -57,13 +66,14 @@ final class McpGate
     /**
      * The account this request acts as, or the refusal to send back.
      *
-     * The caller's next step differs by return type, on purpose: a User means
-     * build the server, a ResponseInterface means return it unchanged.
+     * The caller's next step differs by return type, on purpose: an McpActor
+     * means build the server (a read-only one when it says so), a
+     * ResponseInterface means return it unchanged.
      *
      * @param bool $adminEndpoint the request is for /mcp/all, which only
      *                            administrators may use
      */
-    public function actor(ServerRequestInterface $request, bool $adminEndpoint = false): User|ResponseInterface
+    public function actor(ServerRequestInterface $request, bool $adminEndpoint = false): McpActor|ResponseInterface
     {
         $token = self::bearerToken($request);
         if ('' === $token) {
@@ -73,7 +83,10 @@ final class McpGate
         }
 
         $record = $this->tokens->validateAccessToken($token);
-        if (null === $record || !$this->audienceMatches((string) ($record['resource'] ?? ''), $adminEndpoint)) {
+        if (null === $record) {
+            return $this->readTokenActor($request, $token, $adminEndpoint);
+        }
+        if (!$this->audienceMatches((string) ($record['resource'] ?? ''), $adminEndpoint)) {
             $this->logger->warning('mcp.auth.invalid_token', ['admin_endpoint' => $adminEndpoint]);
 
             return $this->challenge($request);
@@ -106,7 +119,7 @@ final class McpGate
             return $this->forbidden();
         }
 
-        return $user;
+        return new McpActor($user, readOnly: false);
     }
 
     /**
@@ -147,6 +160,32 @@ final class McpGate
     public static function bearerToken(ServerRequestInterface $request): string
     {
         return BearerToken::fromRequest($request);
+    }
+
+    /**
+     * The bearer token is not an OAuth access token: it may be an account's
+     * read-only MCP token. The admin endpoint never takes one, and while the
+     * instance switch is off it is just another unknown token, so both cases
+     * get the ordinary challenge and /mcp stays the OAuth endpoint it was.
+     */
+    private function readTokenActor(ServerRequestInterface $request, string $token, bool $adminEndpoint): McpActor|ResponseInterface
+    {
+        if ($adminEndpoint || !$this->config->mcpReadTokenEnabled) {
+            $this->logger->warning('mcp.auth.invalid_token', ['admin_endpoint' => $adminEndpoint]);
+
+            return $this->challenge($request);
+        }
+
+        $user = $this->users->verifyToken(UserStore::TOKEN_MCP_READ, $token);
+        if (null === $user) {
+            $this->logger->warning('mcp.auth.invalid_token', ['admin_endpoint' => $adminEndpoint]);
+
+            return $this->challenge($request);
+        }
+
+        $this->logger->info('mcp.auth.read_token', ['sub' => $user->id]);
+
+        return new McpActor($user, readOnly: true);
     }
 
     private function jsonRpcError(int $status, int $code, string $message): ResponseInterface

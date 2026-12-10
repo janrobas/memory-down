@@ -106,6 +106,7 @@ if (!$keepServer) {
     putenv('ADMIN_PASSWORD_HASH=' . password_hash('test-password', PASSWORD_DEFAULT));
     putenv('PUBLIC_API_ENABLED=true');
     putenv('WORKFLOWS_API_ENABLED=true');
+    putenv('MCP_READ_TOKEN_ENABLED=true');
     // The UI ships in Slovenian by default (APP_DEFAULT_LOCALE). These assertions
     // read English, so English is the instance default here and the language
     // section below proves the other two are reachable — by cookie, by
@@ -3224,6 +3225,313 @@ $r = request('GET', '/ui');
 preg_match('/data-csrf="([^"]+)"/', $r['body'], $privSignOutMatch);
 $r = request('POST', '/ui/logout', $form([]), http_build_query(['csrf' => $privSignOutMatch[1] ?? '']));
 check('private: signing out afterwards works', 302 === $r['status'], (string) $r['status']);
+
+/* ------------------------------------------------------------------ *
+ *  The read-only MCP token: a server-to-server client reads one account
+ * ------------------------------------------------------------------ */
+
+section('MCP: the read-only token');
+
+$r = request('GET', '/ui/login');
+preg_match('/name="csrf" value="([^"]+)"/', $r['body'], $readLoginMatch);
+$r = request('POST', '/ui/login', $form([]), http_build_query([
+    'csrf' => $readLoginMatch[1] ?? '', 'username' => 'test-user', 'password' => 'a-new-admin-password',
+]));
+check('read token: the admin signs in', 302 === $r['status'], (string) $r['status']);
+$r = request('GET', '/ui');
+preg_match('/data-csrf="([^"]+)"/', $r['body'], $readAdminMatch);
+$apiCsrf = $readAdminMatch[1] ?? '';
+
+// An account that holds course material only, and an entry of the admin's own
+// that the course account must never reach.
+$r = request('POST', '/ui/users/create', $form([]), http_build_query([
+    'csrf' => $apiCsrf, 'id' => 'predmeti', 'role' => 'user',
+    'password' => 'predmeti-password', 'confirm' => 'predmeti-password',
+]));
+check('read token: a course-material account exists', 302 === $r['status'], (string) $r['status']);
+$r = request('POST', '/ui/api/memory', ['Content-Type' => 'application/json', 'X-CSRF-Token' => $apiCsrf], json_encode([
+    'category' => 'notes', 'title' => 'Staff room code', 'content' => 'The staff room door code is kept here.',
+]));
+$adminOnlyId = (string) (jsonBody($r['body'])['memory']['id'] ?? '');
+check('read token: the admin has an entry of their own', '' !== $adminOnlyId, $r['body']);
+
+$coursesRoot = $tmp . '/users/predmeti/memory';
+$courseId = 'integrali-a1b2c3';
+$courseFile = $coursesRoot . '/references/' . $courseId . '.md';
+@mkdir($coursesRoot . '/references', 0775, true);
+file_put_contents(
+    $courseFile,
+    "---\ntype: references\ntags:\n  - matematika\ncreated: 2026-11-20T10:00:00Z\nupdated: 2026-11-20T10:00:00Z\nsource: admin\nid: {$courseId}\n---\n\n# Integrali\n\nPer partes: the integral of u dv equals uv minus the integral of v du.\n"
+);
+$courseSecretId = 'izpitne-resitve-d4e5f6';
+@mkdir($coursesRoot . '/notes', 0775, true);
+file_put_contents(
+    $coursesRoot . '/notes/' . $courseSecretId . '.md',
+    "---\ntype: notes\ntags:\ncreated: 2026-11-20T10:00:00Z\nupdated: 2026-11-20T10:00:00Z\nsource: admin\nid: {$courseSecretId}\nprivate: true\n---\n\n# Izpitne resitve\n\nThe exam answers sheet: question one is forty-two.\n"
+);
+$courseBefore = (string) file_get_contents($courseFile);
+
+$readTokenAction = static function (string $action) use ($form, $apiCsrf): array {
+    return request('POST', '/ui/users/token', $form([]), http_build_query([
+        'csrf' => $apiCsrf, 'id' => 'predmeti', 'kind' => 'mcp_read', 'action' => $action,
+    ]));
+};
+$storedReadToken = static function () use ($tmp): string {
+    $users = json_decode((string) @file_get_contents($tmp . '/auth/users.json'), true);
+
+    return (string) ($users['predmeti']['tokens']['mcp_read'] ?? '');
+};
+$readHeaders = static function (string $token): array {
+    return ['Authorization' => 'Bearer ' . $token, 'Content-Type' => 'application/json', 'Accept' => 'application/json, text/event-stream'];
+};
+$toolsList = '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}';
+
+// --- The admin generates it for the course account, in /ui/users.
+$r = $readTokenAction('rotate');
+check('read token: an admin generates it for another account', 302 === $r['status'] && str_contains($r['headers']['location'] ?? '', 'notice=token_rotated'), (string) ($r['headers']['location'] ?? ''));
+$readToken = $storedReadToken();
+check('read token: it is stored on that account', 1 === preg_match('/^[0-9a-f]{48}$/', $readToken), $readToken);
+
+$r = request('GET', '/ui/users');
+check('read token: the users page shows it next to the other kinds', str_contains($r['body'], 'value="mcp_read"') && str_contains($r['body'], $readToken), '');
+$r = request('GET', '/ui/settings');
+check('read token: settings offer it for your own account', str_contains($r['body'], 'value="mcp_read"') && str_contains($r['body'], 'Read-only MCP'), '');
+check('read token: no "switched off" note while it is on', !str_contains($r['body'], 'MCP_READ_TOKEN_ENABLED'), '');
+
+// --- initialize -> tools/list -> reads, over /mcp.
+$readAuth = $readHeaders($readToken);
+$r = request('POST', '/mcp', $readAuth, $body);
+$readInstructions = (string) (jsonBody($r['body'])['result']['instructions'] ?? '');
+check('read token: initialize on /mcp -> 200', 200 === $r['status'], $r['body']);
+check('read token: the instructions say the connection is read-only', str_contains($readInstructions, 'READ-ONLY'), $readInstructions);
+check(
+    'read token: and never mention a write tool',
+    !str_contains($readInstructions, 'remember') && !str_contains($readInstructions, 'update_memory') && !str_contains($readInstructions, 'forget_memory'),
+    $readInstructions
+);
+$readSessionId = $r['headers']['mcp-session-id'] ?? '';
+$readSession = $readAuth + ['Mcp-Session-Id' => $readSessionId];
+$readSessionDir = $tmp . '/sessions/mcp/predmeti/read';
+check(
+    'read token: its session lives in its own scope',
+    '' !== $readSessionId && is_dir($readSessionDir) && [] !== array_diff(scandir($readSessionDir) ?: [], ['.', '..']),
+    $readSessionDir
+);
+
+$r = request('POST', '/mcp', $readSession, $toolsList);
+$readToolNames = array_column(jsonBody($r['body'])['result']['tools'] ?? [], 'name');
+sort($readToolNames);
+check('read token: tools/list shows the four read tools only', ['list_memory', 'read_memory', 'recall', 'search_memory'] === $readToolNames, json_encode($readToolNames));
+
+$r = request('POST', '/mcp', $readSession, json_encode([
+    'jsonrpc' => '2.0', 'id' => 3, 'method' => 'tools/call',
+    'params' => ['name' => 'search_memory', 'arguments' => ['query' => 'per partes']],
+]));
+check('read token: search_memory finds the course material', $courseId === (toolResult(jsonBody($r['body']))['results'][0]['id'] ?? ''), $r['body']);
+
+$r = request('POST', '/mcp', $readSession, json_encode([
+    'jsonrpc' => '2.0', 'id' => 4, 'method' => 'tools/call',
+    'params' => ['name' => 'read_memory', 'arguments' => ['id' => $courseId]],
+]));
+check('read token: read_memory returns it in full', str_contains((string) (toolResult(jsonBody($r['body']))['memory']['body'] ?? ''), 'uv minus the integral'), $r['body']);
+
+$r = request('POST', '/mcp', $readSession, json_encode([
+    'jsonrpc' => '2.0', 'id' => 5, 'method' => 'tools/call',
+    'params' => ['name' => 'search_memory', 'arguments' => ['query' => 'staff room']],
+]));
+check('read token: another account\'s memory is not searched', [] === (toolResult(jsonBody($r['body']))['results'] ?? null), $r['body']);
+$r = request('POST', '/mcp', $readSession, json_encode([
+    'jsonrpc' => '2.0', 'id' => 6, 'method' => 'tools/call',
+    'params' => ['name' => 'read_memory', 'arguments' => ['id' => $adminOnlyId]],
+]));
+check('read token: nor readable by id', true === (jsonBody($r['body'])['result']['isError'] ?? false), $r['body']);
+
+// --- Private entries stay hidden here as on every other connector.
+$r = request('POST', '/mcp', $readSession, json_encode([
+    'jsonrpc' => '2.0', 'id' => 7, 'method' => 'tools/call',
+    'params' => ['name' => 'search_memory', 'arguments' => ['query' => 'exam answers']],
+]));
+check('read token: a private entry is not found', !str_contains($r['body'], $courseSecretId), $r['body']);
+$r = request('POST', '/mcp', $readSession, '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_memory","arguments":{"limit":200}}}');
+check('read token: nor listed', !str_contains($r['body'], $courseSecretId) && str_contains($r['body'], $courseId), $r['body']);
+$r = request('POST', '/mcp', $readSession, json_encode([
+    'jsonrpc' => '2.0', 'id' => 9, 'method' => 'tools/call',
+    'params' => ['name' => 'read_memory', 'arguments' => ['id' => $courseSecretId]],
+]));
+check('read token: nor readable by id, and the refusal says why', true === (jsonBody($r['body'])['result']['isError'] ?? false) && str_contains(strtolower($r['body']), 'private'), $r['body']);
+
+// --- Writing is not a call that exists on this connection.
+$writeCalls = [
+    'remember' => ['content' => 'Injected: the answer to question one is seven.', 'title' => 'Injected', 'category' => 'facts'],
+    'update_memory' => ['id' => $courseId, 'content' => 'Overwritten by a prompt.'],
+    'forget_memory' => ['id' => $courseId],
+];
+$referencesBefore = mdCount($coursesRoot . '/references');
+$factsBefore = mdCount($coursesRoot . '/facts');
+foreach ($writeCalls as $writeTool => $writeArguments) {
+    $r = request('POST', '/mcp', $readSession, json_encode([
+        'jsonrpc' => '2.0', 'id' => 10, 'method' => 'tools/call',
+        'params' => ['name' => $writeTool, 'arguments' => $writeArguments],
+    ]));
+    $refusal = jsonBody($r['body']);
+    check("read token: {$writeTool} is refused", isset($refusal['error']) && !isset($refusal['result']), $r['body']);
+}
+clearstatcache();
+check('read token: the course entry is untouched', $courseBefore === (string) @file_get_contents($courseFile));
+check(
+    'read token: nothing was written',
+    $referencesBefore === mdCount($coursesRoot . '/references') && $factsBefore === mdCount($coursesRoot . '/facts'),
+    json_encode([mdCount($coursesRoot . '/references'), mdCount($coursesRoot . '/facts')])
+);
+
+// --- The base URL is the same endpoint, and /mcp/all is not.
+$r = request('POST', '/', $readAuth, $body);
+check('read token: the base URL accepts it too', 200 === $r['status'], $r['body']);
+$r = request('POST', '/', $readAuth + ['Mcp-Session-Id' => $r['headers']['mcp-session-id'] ?? ''], $toolsList);
+check('read token: with the same four tools', 4 === count(jsonBody($r['body'])['result']['tools'] ?? []), $r['body']);
+
+$r = request('POST', '/mcp/all', $readAuth, $body);
+$readAllChallenge = $r['headers']['www-authenticate'] ?? '';
+check(
+    'read token: /mcp/all answers it with the challenge',
+    401 === $r['status'] && str_contains($readAllChallenge, '/.well-known/oauth-protected-resource/mcp/all') && str_contains($readAllChallenge, 'error="invalid_token"'),
+    $r['status'] . ' ' . $readAllChallenge
+);
+
+$r = request('POST', '/mcp', $readHeaders(bin2hex(random_bytes(24))), $body);
+$unknownChallenge = $r['headers']['www-authenticate'] ?? '';
+check(
+    'read token: an unknown token gets the usual challenge',
+    401 === $r['status']
+        && str_contains($unknownChallenge, 'resource_metadata="' . $base . '/.well-known/oauth-protected-resource/mcp"')
+        && str_contains($unknownChallenge, 'scope="' . SCOPE . '"')
+        && str_contains($unknownChallenge, 'error="invalid_token"'),
+    $unknownChallenge
+);
+
+// --- A session belongs to the connection it was made on.
+$coursesOauth = $issueToken('predmeti', 'predmeti-password', $base . '/mcp');
+$coursesOauthAuth = $readHeaders((string) ($coursesOauth['access_token'] ?? ''));
+$r = request('POST', '/mcp', $coursesOauthAuth + ['Mcp-Session-Id' => $readSessionId], $toolsList);
+check('read token: its session cannot be resumed over OAuth', 404 === $r['status'], (string) $r['status']);
+$r = request('POST', '/mcp', $coursesOauthAuth, $body);
+$coursesOauthSession = $coursesOauthAuth + ['Mcp-Session-Id' => $r['headers']['mcp-session-id'] ?? ''];
+$r = request('POST', '/mcp', $coursesOauthSession, $toolsList);
+check('read token: the account\'s OAuth connection still has all seven tools', 7 === count(jsonBody($r['body'])['result']['tools'] ?? []), $r['body']);
+$r = request('POST', '/mcp', $readAuth + ['Mcp-Session-Id' => $coursesOauthSession['Mcp-Session-Id']], $toolsList);
+check('read token: nor can an OAuth session be resumed with it', 404 === $r['status'], (string) $r['status']);
+
+// --- A password change is not a revocation of this integration credential.
+$r = request('POST', '/ui/users/password', $form([]), http_build_query([
+    'csrf' => $apiCsrf, 'id' => 'predmeti', 'password' => 'predmeti-password-2', 'confirm' => 'predmeti-password-2',
+]));
+check('read token: the account\'s password is reset', 302 === $r['status'], (string) $r['status']);
+$r = request('POST', '/mcp', $readSession, $toolsList);
+check('read token: a password change does not revoke it', 200 === $r['status'] && 4 === count(jsonBody($r['body'])['result']['tools'] ?? []), $r['body']);
+$r = request('POST', '/mcp', $coursesOauthSession, $toolsList);
+check('read token: while the OAuth token minted before it stops', 401 === $r['status'], (string) $r['status']);
+
+// --- Rotating and clearing take effect on the very next request.
+$r = $readTokenAction('rotate');
+$rotatedReadToken = $storedReadToken();
+check('read token: rotating gives a new value', '' !== $rotatedReadToken && $rotatedReadToken !== $readToken, $rotatedReadToken);
+$r = request('POST', '/mcp', $readSession, $toolsList);
+check('read token: the old value stops at once', 401 === $r['status'] && str_contains($r['headers']['www-authenticate'] ?? '', 'error="invalid_token"'), (string) $r['status']);
+$r = request('POST', '/mcp', $readHeaders($rotatedReadToken), $body);
+check('read token: the new value connects', 200 === $r['status'], $r['body']);
+
+$r = $readTokenAction('clear');
+check('read token: clearing -> 302', 302 === $r['status'] && str_contains($r['headers']['location'] ?? '', 'notice=token_cleared'), (string) ($r['headers']['location'] ?? ''));
+check('read token: the value is gone from the account', '' === $storedReadToken());
+$r = request('POST', '/mcp', $readHeaders($rotatedReadToken), $body);
+check('read token: a cleared token stops at once', 401 === $r['status'], (string) $r['status']);
+
+// --- Disabling and deleting the account stop it too.
+$readTokenAction('rotate');
+$lastReadToken = $storedReadToken();
+$r = request('POST', '/mcp', $readHeaders($lastReadToken), $body);
+check('read token: a fresh token connects', 200 === $r['status'], $r['body']);
+$r = request('POST', '/ui/users/enabled', $form([]), http_build_query(['csrf' => $apiCsrf, 'id' => 'predmeti', 'enabled' => '0']));
+check('read token: the account is disabled', 302 === $r['status'], (string) $r['status']);
+$r = request('POST', '/mcp', $readHeaders($lastReadToken), $body);
+check('read token: a disabled account\'s token stops at once', 401 === $r['status'], (string) $r['status']);
+$r = request('POST', '/ui/users/enabled', $form([]), http_build_query(['csrf' => $apiCsrf, 'id' => 'predmeti', 'enabled' => '1']));
+check('read token: the account is enabled again', 302 === $r['status'], (string) $r['status']);
+
+// --- The instance switch: off, the token is just another unknown token. Its own
+// server, because the configuration comes from the environment it started with;
+// it shares the data directory, so the same token and the same admin session work.
+$readOffToken = $storedReadToken();
+$readOffProbe = @stream_socket_server('tcp://127.0.0.1:0', $readOffErrno, $readOffErrstr);
+if (false !== $readOffProbe) {
+    $readOffName = (string) stream_socket_get_name($readOffProbe, false);
+    $readOffPort = (int) substr($readOffName, strrpos($readOffName, ':') + 1);
+    fclose($readOffProbe);
+    $readOffBase = 'http://127.0.0.1:' . $readOffPort;
+
+    putenv('MCP_READ_TOKEN_ENABLED=false');
+    $readOffProc = proc_open(
+        [$phpBin, '-S', '127.0.0.1:' . $readOffPort, '-t', dirname(__DIR__) . '/public_html', dirname(__DIR__) . '/public_html/index.php'],
+        [1 => ['file', $tmp . '/readoff.out.log', 'w'], 2 => ['file', $tmp . '/readoff.err.log', 'w']],
+        $readOffPipes,
+        dirname(__DIR__)
+    );
+    putenv('MCP_READ_TOKEN_ENABLED=true');
+
+    if (is_resource($readOffProc)) {
+        waitForServer($readOffBase);
+        $r = request('POST', '/mcp', $readHeaders($readOffToken), $body, $readOffBase);
+        check(
+            'read token: switched off, /mcp answers it with the challenge (not 404)',
+            401 === $r['status'] && str_contains($r['headers']['www-authenticate'] ?? '', 'error="invalid_token"'),
+            $r['status'] . ' ' . ($r['headers']['www-authenticate'] ?? '')
+        );
+        $r = request('POST', '/', $readHeaders($readOffToken), $body, $readOffBase);
+        check('read token: switched off, so does the base URL', 401 === $r['status'], (string) $r['status']);
+        $r = request('GET', '/ui/settings', [], null, $readOffBase);
+        check('read token: switched off, settings say so', 200 === $r['status'] && str_contains($r['body'], '<code>MCP_READ_TOKEN_ENABLED</code>'), (string) $r['status']);
+        proc_terminate($readOffProc);
+        proc_close($readOffProc);
+    } else {
+        check('read token: a server with the switch off could be started', false, 'proc_open failed');
+    }
+} else {
+    check('read token: a server with the switch off could be started', false, $readOffErrstr);
+}
+$r = request('POST', '/mcp', $readHeaders($readOffToken), $body);
+check('read token: switched on again, the same token connects', 200 === $r['status'], $r['body']);
+
+$r = request('POST', '/ui/users/delete', $form([]), http_build_query(['csrf' => $apiCsrf, 'id' => 'predmeti']));
+check('read token: the account is deleted', 302 === $r['status'] && str_contains($r['headers']['location'] ?? '', 'notice=user_deleted'), (string) $r['status']);
+$r = request('POST', '/mcp', $readHeaders($readOffToken), $body);
+check('read token: a deleted account\'s token stops at once', 401 === $r['status'], (string) $r['status']);
+
+// --- OAuth is untouched: the full tool set on /mcp and on the base URL.
+$adminAgain = $issueToken('test-user', 'a-new-admin-password', $base . '/mcp');
+$adminAgainAuth = $readHeaders((string) ($adminAgain['access_token'] ?? ''));
+$r = request('POST', '/mcp', $adminAgainAuth, $body);
+check('read token: an OAuth token still initializes on /mcp', 200 === $r['status'] && str_contains((string) (jsonBody($r['body'])['result']['instructions'] ?? ''), 'remember'), $r['body']);
+$r = request('POST', '/mcp', $adminAgainAuth + ['Mcp-Session-Id' => $r['headers']['mcp-session-id'] ?? ''], $toolsList);
+check('read token: and still gets all seven tools', 7 === count(jsonBody($r['body'])['result']['tools'] ?? []), $r['body']);
+$adminAtBase = $issueToken('test-user', 'a-new-admin-password', $base);
+$r = request('POST', '/', $readHeaders((string) ($adminAtBase['access_token'] ?? '')), $body);
+check('read token: an OAuth token still initializes on the base URL', 200 === $r['status'], $r['body']);
+$r = request('POST', '/', $readHeaders((string) ($adminAtBase['access_token'] ?? '')) + ['Mcp-Session-Id' => $r['headers']['mcp-session-id'] ?? ''], $toolsList);
+check('read token: with all seven tools there too', 7 === count(jsonBody($r['body'])['result']['tools'] ?? []), $r['body']);
+
+// The log names the account a read token belonged to, never the token.
+$readLog = (string) @file_get_contents($tmp . '/logs/app.log') . (string) @file_get_contents($tmp . '/logs/app.log.1');
+check('read token: its use is logged with the account', str_contains($readLog, 'mcp.auth.read_token') && str_contains($readLog, 'predmeti'), '');
+check(
+    'read token: no token value is ever logged',
+    !str_contains($readLog, $readToken) && !str_contains($readLog, $rotatedReadToken) && !str_contains($readLog, $readOffToken),
+    ''
+);
+
+$r = request('GET', '/ui');
+preg_match('/data-csrf="([^"]+)"/', $r['body'], $readSignOutMatch);
+$r = request('POST', '/ui/logout', $form([]), http_build_query(['csrf' => $readSignOutMatch[1] ?? '']));
+check('read token: signing out afterwards works', 302 === $r['status'], (string) $r['status']);
 
 /* ------------------------------------------------------------------ *
  *  OAuth: revocation endpoint (RFC 7009) and refresh reuse detection

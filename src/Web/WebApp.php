@@ -637,6 +637,7 @@ final class WebApp
             'apiEnabled' => [
                 UserStore::TOKEN_WRITINGS => $this->config->publicApiEnabled,
                 UserStore::TOKEN_WORKFLOWS => $this->config->workflowsApiEnabled,
+                UserStore::TOKEN_MCP_READ => $this->config->mcpReadTokenEnabled,
             ],
             'notices' => $this->flash($request, 'notice', self::ACCOUNT_NOTICES),
             'errors' => $this->flash($request, 'error', self::ACCOUNT_ERRORS),
@@ -667,7 +668,7 @@ final class WebApp
 
         $this->users->setPassword($user->id, $password);
         // Changing a password bumps the auth epoch, which is how every other
-        // session and every MCP token of this account stops working. This
+        // session and every OAuth token of this account stops working. This
         // session is deliberately carried over to the new epoch: signing
         // yourself out by changing your own password helps nobody.
         $fresh = $this->users->get($user->id);
@@ -1447,6 +1448,10 @@ final class WebApp
             UserStore::TOKEN_WORKFLOWS => [
                 'token' => $user->token(UserStore::TOKEN_WORKFLOWS),
                 'enabled' => $this->config->workflowsApiEnabled,
+            ],
+            UserStore::TOKEN_MCP_READ => [
+                'token' => $user->token(UserStore::TOKEN_MCP_READ),
+                'enabled' => $this->config->mcpReadTokenEnabled,
             ],
         ];
     }
